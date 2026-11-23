@@ -1,7 +1,8 @@
 #include "app.h"
 #include "hal.h"
 #include <stdio.h>  // for snprintf
-#include <string.h> // for strcmp, strtok, etc.
+#include <stdlib.h> // for strtoul
+#include <string.h> // for strcmp, strncmp
 
 // --- Config & constants ---
 

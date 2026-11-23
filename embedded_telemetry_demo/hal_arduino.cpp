@@ -33,7 +33,7 @@ void hal_uart_write(const char *s) {
   Serial.print(s);
 }
 
-// New: UART input
+// UART input
 
 bool hal_uart_available(void) {
   return Serial.available() > 0;

@@ -13,7 +13,7 @@ uint32_t hal_millis(void);
 // Control heartbeat LED
 void hal_led_set(bool on);
 
-// Read debounced button (true when pressed)
+// Read the raw button state (true when pressed). app.cpp does the debouncing.
 bool hal_button_is_pressed(void);
 
 // Write a string over UART/serial

@@ -1,56 +1,80 @@
 # embedded_telemetry_demo
 
-Small embedded telemetry demo built on Arduino using a simple HAL/app architecture.
+Arduino firmware that blinks a heartbeat LED, reads a debounced push button with short and long press actions, streams telemetry over UART once per second, and accepts text commands over the same serial link to change its behavior at runtime.
 
-This project is intentionally structured to look like a “real” firmware mini-project, not just a single `.ino` file. It demonstrates:
+The application logic in `app.cpp` talks only to the small hardware abstraction layer in `hal.h`. `hal_arduino.cpp` is the only file that calls the Arduino API, so the logic can be compiled and exercised off target with a stub HAL.
 
-- A basic Hardware Abstraction Layer (HAL)
-- A clean separation between hardware access and application logic
-- Non-blocking timing using `millis()`
-- Debounced button input with **short vs long press** behavior
-- Periodic, structured telemetry over UART
-- A simple **serial command protocol** for runtime configuration
+## Behavior
 
----
+### Heartbeat LED
 
-## Features
+- Uses `LED_BUILTIN` (pin 13 on most AVR boards).
+- Toggles every 500 ms by default.
+- `BLINK=<ms>` changes the interval at runtime. Values from 50 to 2000 ms are accepted.
+- Timing uses `millis()` comparisons, so the main loop never blocks.
 
-### 1. Heartbeat LED
+### Button
 
-- Onboard LED (Arduino `LED_BUILTIN`, usually pin 13).
-- Toggles at a configurable interval (default **500 ms**).
-- Blink interval can be changed at runtime via serial command:
-  - `BLINK=<ms>` (e.g., `BLINK=250`).
+- Momentary push button between digital pin 2 and GND, using the internal pull-up.
+- Software debounce: a new state counts only after the input has been stable for 30 ms.
+- Press length is measured on release.
+- **Short press** (under 800 ms) increments the press counter:
 
-### 2. Button with Short vs Long Press
+  ```text
+  [BTN] Short press, count=1
+  ```
 
-- Momentary push button on digital pin **2** (with internal pull-up).
-- **Short press**:
-  - Counts as a “press event”.
-  - Increments a `pressCount` counter.
-  - Prints a line like:
-    ```text
-    [BTN] Short press, count=3
-    ```
-- **Long press** (press and hold for ≥ 800 ms):
-  - Toggles telemetry output **ON/OFF**.
-  - Prints a line like:
-    ```text
-    [BTN] Long press: telemetry DISABLED
-    ```
+- **Long press** (800 ms or longer) toggles periodic telemetry on or off:
 
-Debouncing is handled in software using a simple time-based filter.
+  ```text
+  [BTN] Long press: telemetry DISABLED
+  ```
 
-### 3. Periodic Telemetry
+### Telemetry
 
-Once per second (when enabled), the firmware sends a telemetry line over UART with:
-
-- Uptime in milliseconds
-- Total press count
-- Current LED blink interval
-- Telemetry on/off state
-
-Example:
+While telemetry is on, the board sends one line per second with uptime, press count, blink interval and telemetry state:
 
 ```text
-t=5021 ms, presses=3, blink=500 ms, telemetry=ON
+t=1000 ms, presses=0, blink=500 ms, telemetry=ON
+```
+
+### Serial commands
+
+Commands are plain text lines ending in `\n` or `\r`. A line longer than 63 characters is discarded with `[ERR] Command too long, discarded`.
+
+| Command | Effect | Reply |
+|---------|--------|-------|
+| `STATS` | Prints a one-off status line | `[STATS] t=2270 ms, presses=1, blink=250 ms, telemetry=ON` |
+| `RESET` | Sets the press counter to 0 | `[CMD] Press count reset to 0` |
+| `BLINK=<ms>` | Sets the LED interval (50 to 2000 ms) | `[CMD] Blink interval set to 250 ms` |
+| `TELEMETRY=ON` | Turns periodic telemetry on | `[CMD] Telemetry enabled` |
+| `TELEMETRY=OFF` | Turns periodic telemetry off | `[CMD] Telemetry disabled` |
+
+Invalid input gets an `[ERR]` line, for example `[ERR] BLINK out of range (50..2000)` or `[ERR] Unknown command. Use STATS, RESET, BLINK=<ms>, TELEMETRY=ON/OFF`.
+
+## Hardware
+
+- An Arduino-compatible board with `LED_BUILTIN`
+- One momentary push button from D2 to GND (no external resistor needed)
+
+## Build and run
+
+1. Open `embedded_telemetry_demo/embedded_telemetry_demo.ino` in the Arduino IDE. The IDE compiles the `.cpp` files in the same folder with it.
+2. Select the board and port, then upload.
+3. Open the Serial Monitor at **115200 baud** with line ending set to Newline.
+
+On boot the firmware prints:
+
+```text
+embedded_telemetry_demo started
+Commands: STATS, RESET, BLINK=<ms>, TELEMETRY=ON/OFF
+```
+
+## Layout
+
+| File | Purpose |
+|------|---------|
+| `embedded_telemetry_demo.ino` | `setup()` and `loop()`, which call into the HAL and the app |
+| `app.h`, `app.cpp` | LED timing, button debounce and press classification, telemetry, command parser |
+| `hal.h` | HAL interface: time, LED, button, UART |
+| `hal_arduino.cpp` | HAL implementation on the Arduino API |
