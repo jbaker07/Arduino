@@ -1,8 +1,7 @@
 #include "app.h"
 #include "hal.h"
 #include <stdio.h>  // for snprintf
-#include <stdlib.h> // for strtoul
-#include <string.h> // for strcmp, strncmp
+#include <string.h> // for strcmp, strncmp, strlen
 
 // --- Config & constants ---
 
@@ -34,6 +33,8 @@ static bool inPress = false;
 // --- UART command buffer state ---
 static char cmdBuffer[64];
 static uint8_t cmdIndex = 0;
+// Set while the rest of an overlong line is being thrown away
+static bool cmdDiscarding = false;
 
 // Forward declarations
 static void handle_button_logic(uint32_t now);
@@ -61,6 +62,10 @@ void app_init(void) {
     // Counters
     pressCount = 0;
     telemetryEnabled = true;
+
+    // Command parser
+    cmdIndex = 0;
+    cmdDiscarding = false;
 
     // LED off initially
     ledState = false;
@@ -166,19 +171,24 @@ static void handle_uart_commands(void) {
 
         // Newline or carriage return terminates the command
         if (c == '\n' || c == '\r') {
-            if (cmdIndex > 0) {
+            if (cmdDiscarding) {
+                // End of the overlong line. The next line starts clean.
+                cmdDiscarding = false;
+            } else if (cmdIndex > 0) {
                 cmdBuffer[cmdIndex] = '\0';  // null-terminate
                 process_command_line(cmdBuffer);
-                cmdIndex = 0;
             }
+            cmdIndex = 0;
+        } else if (cmdDiscarding) {
+            // Still inside a line that was too long. Drop the rest of it, so its
+            // tail is never run as a command of its own.
+        } else if (cmdIndex < sizeof(cmdBuffer) - 1) {
+            cmdBuffer[cmdIndex++] = c;
         } else {
-            if (cmdIndex < sizeof(cmdBuffer) - 1) {
-                cmdBuffer[cmdIndex++] = c;
-            } else {
-                // Buffer overflow; reset and warn
-                cmdIndex = 0;
-                hal_uart_write("[ERR] Command too long, discarded\r\n");
-            }
+            // Buffer full. Warn once and ignore everything up to the end of the line.
+            cmdIndex = 0;
+            cmdDiscarding = true;
+            hal_uart_write("[ERR] Command too long, discarded\r\n");
         }
     }
 }
@@ -187,6 +197,12 @@ static void process_command_line(char *line) {
     // Trim leading spaces
     while (*line == ' ' || *line == '\t') {
         line++;
+    }
+
+    // Trim trailing spaces, which some serial terminals add
+    size_t len = strlen(line);
+    while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t')) {
+        line[--len] = '\0';
     }
 
     if (*line == '\0') {
@@ -199,7 +215,26 @@ static void process_command_line(char *line) {
         pressCount = 0;
         hal_uart_write("[CMD] Press count reset to 0\r\n");
     } else if (strncmp(line, "BLINK=", 6) == 0) {
-        uint32_t value = (uint32_t)strtoul(line + 6, NULL, 10);
+        // Digits only. strtoul would read "250abc" as 250, "-5" as a huge number
+        // and "" as 0, so the value is parsed by hand. It stops growing past
+        // 100000, which is already out of range, so a long run of digits cannot overflow.
+        const char *digits = line + 6;
+        bool valid = (*digits != '\0');
+        uint32_t value = 0;
+        for (const char *p = digits; *p != '\0'; p++) {
+            if (*p < '0' || *p > '9') {
+                valid = false;
+                break;
+            }
+            if (value <= 100000UL) {
+                value = value * 10 + (uint32_t)(*p - '0');
+            }
+        }
+        if (!valid) {
+            // Kept short on purpose: on AVR every string literal is copied into the 2 KB of RAM
+            hal_uart_write("[ERR] BLINK value must be digits\r\n");
+            return;
+        }
         set_blink_interval(value);
     } else if (strncmp(line, "TELEMETRY=", 10) == 0) {
         if (strcmp(line + 10, "ON") == 0) {

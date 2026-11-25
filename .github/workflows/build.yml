@@ -1,0 +1,51 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        fqbn: [arduino:avr:uno, arduino:mbed_nano:nano33ble]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install the board core from the Arduino index
+        #the core is the fqbn without its last part, for example arduino:avr for arduino:avr:uno
+        env:
+          FQBN: ${{ matrix.fqbn }}
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install "${FQBN%:*}"
+      - name: Compile embedded_telemetry_demo
+        run: arduino-cli compile --fqbn ${{ matrix.fqbn }} --warnings all embedded_telemetry_demo
+
+  host-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tests
+        run: make -C embedded_telemetry_demo/test
+      - name: Host tests with AddressSanitizer and UndefinedBehaviorSanitizer
+        run: make -C embedded_telemetry_demo/test sanitize
+
+  emulate-uno:
+    #boots the real Uno firmware in QEMU's emulated ATmega328P and checks its serial replies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install the AVR core and QEMU
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-misc
+      - name: Build the Uno firmware
+        run: arduino-cli compile --fqbn arduino:avr:uno --output-dir build/uno embedded_telemetry_demo
+      - name: Boot it in QEMU and check the serial replies
+        run: ./embedded_telemetry_demo/test/run_in_qemu.sh build/uno/embedded_telemetry_demo.ino.elf
